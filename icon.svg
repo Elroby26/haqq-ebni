@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="حقّ ابني">
+  <rect width="512" height="512" rx="96" fill="#0f6b4f"/>
+  <g fill="none" stroke="#ffffff" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M150 118h150l62 62v214H150z"/>
+    <path d="M300 118v62h62"/>
+    <path d="M196 250h120M196 300h120M196 350h70"/>
+  </g>
+</svg>
