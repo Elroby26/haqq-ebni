@@ -151,7 +151,13 @@
     return DOC_TYPES.find((t) => t.id === id) || DOC_TYPES[DOC_TYPES.length - 1];
   }
   function isImage(doc) {
+    if (doc.kind) return doc.kind === "image";
     return /^image\//.test(doc.mime || "");
+  }
+  function fileSize(n) {
+    if (!n) return "";
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " ميجا";
+    return Math.max(1, Math.round(n / 1024)) + " كيلوبايت";
   }
   function toast(msg, ms) {
     const t = $("#toast");
@@ -170,6 +176,70 @@
     const url = URL.createObjectURL(doc.blob);
     thumbs.set(doc.id, url);
     return url;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* تصغير صور الأوراق                                                   */
+  /* ------------------------------------------------------------------ */
+  // أطول ضلع في الصورة المحفوظة. 2000 بكسل معناها إن ورقة A4 المطبوعة
+  // بتطلع حوالي 240 نقطة/بوصة، فالنص في تقرير مصوّر يفضل مقروء.
+  const MAX_SIDE = 2000;
+  const JPEG_Q = 0.82;
+
+  async function decodeImage(file) {
+    try {
+      return await createImageBitmap(file, { imageOrientation: "from-image" });
+    } catch (e) {
+      /* نجرب من غير الخيارات */
+    }
+    try {
+      return await createImageBitmap(file);
+    } catch (e) {
+      /* نجرب عن طريق عنصر صورة */
+    }
+    return await new Promise((res, rej) => {
+      const u = URL.createObjectURL(file);
+      const i = new Image();
+      i.onload = () => {
+        URL.revokeObjectURL(u);
+        res(i);
+      };
+      i.onerror = () => {
+        URL.revokeObjectURL(u);
+        rej(new Error("decode failed"));
+      };
+      i.src = u;
+    });
+  }
+
+  // بيرجع {blob, w, h, shrunk} — ولو الصورة صغيرة أصلًا بيسيبها زي ما هي
+  async function compressImage(file) {
+    let src = null;
+    try {
+      src = await decodeImage(file);
+    } catch (e) {
+      return null;
+    }
+    const w0 = src.width || src.naturalWidth || 0;
+    const h0 = src.height || src.naturalHeight || 0;
+    if (!w0 || !h0) return null;
+    const r = Math.min(1, MAX_SIDE / Math.max(w0, h0));
+    const w = Math.max(1, Math.round(w0 * r));
+    const h = Math.max(1, Math.round(h0 * r));
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(src, 0, 0, w, h);
+    if (src.close) src.close();
+    const blob = await new Promise((res) => c.toBlob((b) => res(b), "image/jpeg", JPEG_Q));
+    if (!blob) return null;
+    if (r === 1 && blob.size >= file.size) return { blob: file, w: w0, h: h0, shrunk: false };
+    return { blob: blob, w: w, h: h, shrunk: true };
   }
 
   /* ------------------------------------------------------------------ */
@@ -222,7 +292,7 @@
       : '<div class="empty">لسه مفيش أوراق. ابدأ بصورة شهادة الميلاد أو التقرير الطبي.</div>';
 
     const imgCount = docs.filter(isImage).length;
-    const pdfCount = docs.filter((d) => !isImage(d)).length;
+    const pdfCount = docs.length - imgCount;
 
     return `
 <section class="card">
@@ -268,13 +338,13 @@
 
 <section class="card">
   <h2>ملف PDF واحد</h2>
-  <p class="hint">بنجمع صور الأوراق في ملف واحد بالترتيب: شهادة الميلاد، البطاقة، التقارير الطبية، التقييمات، المراسلات. وبنحط صفحة فاصلة قبل كل ورقة.</p>
-  <button class="btn primary wide" type="button" data-action="build-pdf" ${imgCount ? "" : "disabled"}>
-    نزّل ملف PDF واحد${imgCount ? " (" + imgCount + " ورقات)" : ""}
+  <p class="hint">بنجمع أوراق الطفل كلها في ملف واحد بالترتيب: الملخص في الأول، وبعده غلاف بمحتويات الملف، وصفحة فاصلة قبل كل ورقة، وبعدها الورقة نفسها. الصور والورق اللي جاي PDF الاتنين بيدخلوا في نفس الملف.</p>
+  <button class="btn primary wide" type="button" data-action="build-pdf" ${docs.length ? "" : "disabled"}>
+    نزّل ملف PDF واحد${docs.length ? " (" + docs.length + " ورقات)" : ""}
   </button>
   ${
     pdfCount
-      ? `<div class="card-note">فيه ${pdfCount} ورقة منزّلة PDF: دي مش بتتدمج في الملف الواحد في النسخة دي، وتنزلها لوحدها من الكارت بتاعها.</div>`
+      ? `<div class="card-note">${pdfCount} ورقة جاية PDF: بتتدمج في الملف زي ما هي، من غير ما تتحول لصورة، فالنص بتاعها بيفضل قابل للبحث والنسخ. لو ورقة مقفولة بكلمة سر، التطبيق هيقولك إنها ما دخلتش الملف.</div>`
       : ""
   }
   <p class="hint small">الملف بيتعمل على جهازك، ومحدش بيشوفه غيرك.</p>
@@ -296,11 +366,11 @@
     const thumb = isImage(d)
       ? `<img class="thumb" src="${url}" alt="">`
       : '<div class="thumb pdf">PDF</div>';
-    const meta = [d.source, arDate(d.date)].filter(Boolean).join(" · ");
+    const meta = [d.source, arDate(d.date), fileSize(d.bytes)].filter(Boolean).join(" · ");
     return `<li class="doc">
   ${thumb}
   <div class="docbody">
-    <div class="doctype">${esc(t.label)}${isImage(d) ? "" : '<span class="badge warn">PDF — تنزلها لوحدها</span>'}</div>
+    <div class="doctype">${esc(t.label)}${isImage(d) ? "" : '<span class="badge">PDF</span>'}</div>
     <div class="docmeta">${esc(meta) || "من غير جهة أو تاريخ"}</div>
     ${d.note ? `<p class="docnote">${esc(d.note)}</p>` : '<p class="docnote" style="color:#a32218">مفيش سطر بيقول الورقة بتقول إيه — دوس تعديل.</p>'}
   </div>
@@ -440,7 +510,7 @@ ${sup}
     <button class="btn primary" type="button" data-action="print-summary">طباعة أو حفظ PDF</button>
     <button class="btn" type="button" data-action="copy-summary">نسخ النص</button>
   </div>
-  <p class="hint small">«طباعة أو حفظ PDF» بتفتح شاشة الطباعة، وتختار منها «حفظ كـ PDF».</p>
+  <p class="hint small">«طباعة أو حفظ PDF» بتفتح شاشة الطباعة، وتختار منها «حفظ كـ PDF». والملخص ده موجود كمان في أول ملف الـ PDF الواحد اللي بتعمله من «ملف الطفل».</p>
 </section>`;
   }
 
@@ -668,7 +738,7 @@ ${
     const preview = doc && isImage(doc) ? `<img src="${thumbFor(doc)}" alt="" style="width:100%;border-radius:12px;border:1px solid #dde5e0">` : "";
     const pdfWarn =
       doc && !isImage(doc)
-        ? `<div class="card-note">الورقة دي PDF. بنحتفظ بيها في التطبيق، لكن مش بتتدمج في ملف الـ PDF الواحد في النسخة دي.</div>`
+        ? `<div class="card-note">الورقة دي PDF. هتتحفظ زي ما هي، وهتتدمج في ملف الـ PDF الواحد كصفحاتها الأصلية.</div>`
         : "";
 
     openModal(
@@ -704,8 +774,9 @@ ${
   async function onFileChosen(ev) {
     const file = ev.target.files && ev.target.files[0];
     if (!file) return;
-    const okType = /^image\//.test(file.type) || file.type === "application/pdf";
-    if (!okType) {
+    const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name || "");
+    const isImg = /^image\//.test(file.type);
+    if (!isPdf && !isImg) {
       toast("الملف لازم يكون صورة أو PDF");
       return;
     }
@@ -713,16 +784,37 @@ ${
       toast("الملف كبير أوي (أكبر من 25 ميجا)");
       return;
     }
+    let blob = file;
+    let mime = file.type || (isPdf ? "application/pdf" : "image/jpeg");
+    let w = 0;
+    let h = 0;
+    if (isImg) {
+      toast("بنجهّز الصورة…", 1400);
+      const small = await compressImage(file);
+      if (small) {
+        blob = small.blob;
+        w = small.w;
+        h = small.h;
+      }
+      mime = "image/jpeg";
+      if (small && small.shrunk) {
+        toast("الصورة اتصغّرت من " + fileSize(file.size) + " لـ " + fileSize(blob.size), 3200);
+      }
+    }
     const doc = {
       id: "d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       order: docs.length ? Math.max.apply(null, docs.map((d) => d.order)) + 1 : 1,
-      type: file.type === "application/pdf" ? "medical" : "medical",
+      type: "medical",
       source: "",
       date: todayIso(),
       note: "",
       name: file.name,
-      mime: file.type || "image/jpeg",
-      blob: file,
+      mime: mime,
+      kind: isPdf ? "pdf" : "image",
+      w: w,
+      h: h,
+      bytes: blob.size,
+      blob: blob,
     };
     pendingFile = doc;
     editingId = null;
@@ -736,7 +828,7 @@ ${
     ).join("");
     const preview = isImage(doc)
       ? `<img src="${URL.createObjectURL(doc.blob)}" alt="" style="width:100%;border-radius:12px;border:1px solid #dde5e0">`
-      : `<div class="card-note">الورقة دي PDF. بنحتفظ بيها في التطبيق، لكن مش بتتدمج في ملف الـ PDF الواحد في النسخة دي.</div>`;
+      : `<div class="card-note">الورقة دي PDF. هتتحفظ زي ما هي، وهتتدمج في ملف الـ PDF الواحد كصفحاتها الأصلية.</div>`;
     openModal(
       "ورقة جديدة",
       `${preview}
@@ -836,46 +928,82 @@ ${
   /* ------------------------------------------------------------------ */
   /* ملف PDF                                                             */
   /* ------------------------------------------------------------------ */
+  function unmergedModal(list) {
+    const lines = list
+      .map(
+        (u) =>
+          `<li><b>${esc(u.label)}</b> — ${
+            u.reason === "encrypted"
+              ? "الملف مقفول بكلمة سر، فمقدرناش ندمجه"
+              : "الملف مش مقروء عندنا، فمقدرناش ندمجه"
+          }</li>`
+      )
+      .join("");
+    openModal(
+      "أوراق ما دخلتش الملف",
+      `<p>الأوراق دي محفوظة في التطبيق، لكن ما قدرناش ندمجها في ملف الـ PDF الواحد:</p>
+       <ul style="margin:10px 0 0;padding-inline-start:18px">${lines}</ul>
+       <p style="margin-top:12px">تقدر تنزّل كل واحدة لوحدها من الكارت بتاعها وتحتفظ بيها مع الملف المطبوع. ولو الملف مقفول بكلمة سر، افتحه على الكمبيوتر واطبعه PDF من غير حماية، وبعدين ارفعه تاني.</p>`,
+      '<button class="btn primary" type="button" data-action="close-modal">تمام</button>'
+    );
+  }
+
   async function buildPdf() {
-    const imgs = docs.filter(isImage);
     if (!state.child.name) {
       toast("اكتب اسم الطفل الأول");
       go("child");
       return;
     }
-    if (!imgs.length) {
-      toast("محتاج صورة ورقة واحدة على الأقل");
+    if (!docs.length) {
+      toast("محتاج ورقة واحدة على الأقل");
       return;
     }
     const btn = document.querySelector('[data-action="build-pdf"]');
+    const label = "نزّل ملف PDF واحد (" + docs.length + " ورقات)";
     if (btn) {
       btn.disabled = true;
       btn.textContent = "بنجهّز الملف…";
     }
     try {
       const c = state.child;
+      const childRows = [
+        ["تاريخ الميلاد", arDate(c.dob) || "—"],
+        ["السن", ageText(c.dob) || "—"],
+        ["المرحلة الدراسية", c.stage || "—"],
+        ["المدرسة", c.school || "—"],
+        ["الإدارة التعليمية", c.admin || "—"],
+      ];
+      const withNotes = docs.filter((d) => (d.note || "").trim());
+      const support = LEGAL.support.filter((s) => state.support.includes(s.id));
       const data = {
         childName: c.name,
-        rows: [
-          ["تاريخ الميلاد", arDate(c.dob) || "—"],
-          ["السن", ageText(c.dob) || "—"],
-          ["المرحلة الدراسية", c.stage || "—"],
-          ["المدرسة", c.school || "—"],
-          ["الإدارة التعليمية", c.admin || "—"],
+        rows: childRows.concat([
           ["تاريخ تجهيز الملف", arDate(todayIso())],
-          ["عدد الأوراق", String(imgs.length)],
-        ],
+          ["عدد الأوراق", String(docs.length)],
+        ]),
+        summary: {
+          childName: c.name,
+          preparedOn: arDate(todayIso()),
+          rows: childRows,
+          notes: withNotes.map((d) => ({
+            label: docType(d.type).label,
+            source: d.source,
+            date: arDate(d.date),
+            note: d.note,
+          })),
+          support: support.map((s) => ({ label: s.label, ref: s.ref })),
+        },
       };
-      const payload = imgs.map((d) => ({
-        childName: c.name,
+      const payload = docs.map((d) => ({
+        kind: isImage(d) ? "image" : "pdf",
         typeLabel: docType(d.type).label,
         source: d.source,
         dateText: arDate(d.date),
         note: d.note,
         blob: d.blob,
       }));
-      const out = await PB.buildChildFile(data, payload, (i, n) => {
-        if (btn) btn.textContent = "بنجهّز الصفحة " + (i + 1) + " من " + n + "…";
+      const out = await PB.buildBundle(data, payload, (i, n) => {
+        if (btn) btn.textContent = "بنجهّز الورقة " + (i + 1) + " من " + n + "…";
       });
       const name = "ملف-" + (c.name || "الطفل").replace(/\s+/g, "-") + "-" + todayIso() + ".pdf";
       const url = URL.createObjectURL(out.blob);
@@ -886,15 +1014,22 @@ ${
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 20000);
-      const pdfCount = docs.length - imgs.length;
-      toast("الملف نزل (" + out.pages + " صفحة)" + (pdfCount ? " — فيه " + pdfCount + " ورقة PDF بره الملف" : ""), 4200);
+      toast(
+        "الملف نزل (" +
+          out.pages +
+          " صفحة" +
+          (out.mergedPdf ? " — فيه " + out.mergedPdf + " ورقة PDF مدمجة زي ما هي" : "") +
+          ")",
+        4200
+      );
+      if (out.unmerged && out.unmerged.length) unmergedModal(out.unmerged);
     } catch (e) {
       console.error(e);
       toast("حصلت مشكلة في تجهيز الملف. جرّب تاني.");
     } finally {
       if (btn) {
         btn.disabled = false;
-        btn.textContent = "نزّل ملف PDF واحد (" + imgs.length + " ورقات)";
+        btn.textContent = label;
       }
     }
   }
@@ -956,6 +1091,19 @@ ${
     return new Promise((res) => c.toBlob((b) => res(b), "image/jpeg", 0.9));
   }
 
+  // ورقة تجريبية بتيجي PDF (زي ما بتوصل من المستشفى أو المركز) عشان التدميج يتجرب
+  async function demoPdfBlob(pages) {
+    const canvases = [];
+    for (const pg of pages) {
+      const jpg = await demoPage(pg[0], pg[1]);
+      const img = await PB.loadImage(jpg);
+      const p = PB.newPage();
+      p.imageContain(img, 40, 40, PB.A4W - 80, PB.A4H - 80);
+      canvases.push(p.canvas);
+    }
+    return PB.toPdfBlob(canvases, 0.9);
+  }
+
   async function loadDemo() {
     state.child = {
       name: "طفل تجريبي (بيانات وهمية)",
@@ -1011,10 +1159,21 @@ ${
         note: "المدرسة طلبت إعادة الكشف الطبي قبل القبول، ورفضت التسجيل في نفس اليوم.",
         page: ["خطاب من المدرسة", ["الموضوع: طلب استكمال أوراق", "مطلوب إعادة كشف طبي", "لا توجد أماكن دمج متاحة"]],
       },
+      {
+        type: "psych",
+        source: "مركز تقييم (تجريبي)",
+        date: "2025-04-02",
+        note: "تقرير من صفحتين، وفيه توصيات بدعم إضافي في القراءة والكتابة ومتابعة مع المدرسة.",
+        pdf: [
+          ["تقرير نفسي (تجريبي) — صفحة 1", ["الاسم: طفل تجريبي", "التوصيات: دعم إضافي في القراءة والكتابة", "متابعة مع المدرسة"]],
+          ["تقرير نفسي (تجريبي) — صفحة 2", ["إعادة تقييم قبل المرحلة الإعدادية", "ده نموذج تجريبي — بيانات وهمية"]],
+        ],
+      },
     ];
     let order = 1;
     for (const dd of demoDocs) {
-      const blob = await demoPage(dd.page[0], dd.page[1]);
+      const isPdf = !!dd.pdf;
+      const blob = isPdf ? await demoPdfBlob(dd.pdf) : await demoPage(dd.page[0], dd.page[1]);
       const doc = {
         id: "demo" + order,
         order: order++,
@@ -1022,8 +1181,10 @@ ${
         source: dd.source,
         date: dd.date,
         note: dd.note,
-        name: dd.page[0] + ".jpg",
-        mime: "image/jpeg",
+        name: isPdf ? dd.pdf[0][0] + ".pdf" : dd.page[0] + ".jpg",
+        mime: isPdf ? "application/pdf" : "image/jpeg",
+        kind: isPdf ? "pdf" : "image",
+        bytes: blob.size,
         blob: blob,
       };
       await docPut(doc);

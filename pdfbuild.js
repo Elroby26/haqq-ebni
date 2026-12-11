@@ -1,5 +1,7 @@
-/* حقّ ابني — بناء ملف PDF من غير أي مكتبة خارجية.
-   بنرسم كل صفحة على canvas (عشان العربي يطلع صح)، وبعدين نحطها JPEG جوه PDF بسيط. */
+/* حقّ ابني — بناء ملف PDF.
+   صفحات التطبيق (الغلاف، الملخص، الصفحات الفاصلة) بتترسم على canvas عشان العربي يطلع صح.
+   أوراق الأسرة اللي بتيجي PDF بتتدمج كصفحات حقيقية زي ما هي (مش صور) باستخدام pdf-lib،
+   ولو ورقة PDF مقفولة بكلمة سر أو تالفة، بنقولها للأسرة بصراحة وبنحتفظ بيها لوحدها. */
 
 const PB = (function () {
   const A4W = 595.28;
@@ -201,9 +203,20 @@ const PB = (function () {
     p.text("صفحة " + pageNo + " من " + total, 48, A4H - 46, { size: 8.5, color: SOFT, align: "left" });
   }
 
-  function drawCover(p, data) {
+  /* ---------------------- الغلاف ---------------------- */
+  function coverHeadBottom(rows) {
+    // نفس مسار drawCoverHead، بيرجع الـ y اللي بعده صفوف بيانات الطفل
+    let y = 168;
+    y += 26; // اسم الطفل
+    y += 26;
+    y += 10; // خط
+    y += 8;
+    y += rows.length * 22;
+    return y;
+  }
+
+  function drawCoverHead(p, data) {
     const M = 48;
-    const W = A4W - M * 2;
     p.rect(0, 0, A4W, 118, BRAND);
     p.text("حقّ ابني", A4W - M, 54, { size: 24, weight: 700, color: "#ffffff" });
     p.text("ملف الطفل — أوراق مرتبة للتقديم على المدرسة", A4W - M, 84, { size: 11.5, color: "#d9ece4" });
@@ -221,35 +234,167 @@ const PB = (function () {
     for (const r of rows) {
       p.text(r[0], A4W - M, y + 11, { size: 10, color: SOFT });
       p.text(r[1], A4W - M - 150, y + 11, { size: 10.5, weight: 600 });
-      y += 24;
+      y += 22;
       p.rule(M, y, A4W - M, y, "#e9eeeb", 0.5);
     }
-
-    y += 26;
-    p.text("محتويات الملف", A4W - M, y, { size: 13, weight: 700, color: BRAND_DARK });
-    y += 20;
-    data.contents.forEach((c, i) => {
-      p.text((i + 1) + ".", A4W - M, y, { size: 10.5, weight: 700, color: BRAND });
-      p.text(c.title, A4W - M - 18, y, { size: 10.5, weight: 600 });
-      y += 15;
-      const sub = [c.source, c.date].filter(Boolean).join(" — ");
-      if (sub) {
-        p.text(sub, A4W - M - 18, y, { size: 9, color: SOFT });
-        y += 13;
-      }
-      p.text("صفحة " + c.page, 60, y - 13, { size: 9, color: SOFT, align: "left" });
-      y += 5;
-    });
-
-    p.para(
-      "الملف ده اتجهّز على جهاز الأسرة. مفيش أي بيانات اترفعت على أي سيرفر، والأوراق الأصلية معاكم.",
-      A4W - M,
-      A4H - 96,
-      W,
-      { size: 9, color: SOFT, lineHeight: 13 }
-    );
+    return y;
   }
 
+  function entryHeight(e) {
+    return e.sub ? 29 : 19;
+  }
+
+  // بيقسّم المحتويات على أكتر من صفحة لو زادت
+  function paginateContents(entries, firstY, firstBottom, nextY, nextBottom) {
+    const groups = [];
+    let cur = [];
+    let y = firstY;
+    let bottom = firstBottom;
+    for (const e of entries) {
+      const h = entryHeight(e);
+      if (y + h > bottom && cur.length) {
+        groups.push(cur);
+        cur = [];
+        y = nextY;
+        bottom = nextBottom;
+      }
+      cur.push(e);
+      y += h;
+    }
+    groups.push(cur);
+    return groups;
+  }
+
+  function drawContentsGroup(p, entries, y, continued) {
+    const M = 48;
+    if (continued) {
+      p.rect(0, 0, A4W, 12, BRAND);
+      p.text("حقّ ابني", A4W - M, 56, { size: 12, weight: 700, color: BRAND_DARK });
+      p.text("محتويات الملف (تكملة)", A4W - M, 84, { size: 13, weight: 700, color: BRAND_DARK });
+      y = 116;
+    } else {
+      p.text("محتويات الملف", A4W - M, y, { size: 13, weight: 700, color: BRAND_DARK });
+      y += 20;
+    }
+    for (const e of entries) {
+      p.text(e.num + ".", A4W - M, y, { size: 10.5, weight: 700, color: BRAND });
+      p.text(e.title, A4W - M - 18, y, { size: 10.5, weight: 600 });
+      y += 14;
+      if (e.sub) {
+        p.text(e.sub, A4W - M - 18, y, { size: 9, color: SOFT });
+        y += 12;
+      }
+      p.text(e.pageText, 60, y - 12, { size: 9, color: SOFT, align: "left" });
+      y += 3;
+    }
+    return y;
+  }
+
+  /* ---------------------- الملخص ---------------------- */
+  function drawSummary(p, data) {
+    const M = 48;
+    const W = A4W - M * 2;
+    p.rect(0, 0, A4W, 96, BRAND);
+    p.text("حقّ ابني", A4W - M, 44, { size: 18, weight: 700, color: "#ffffff" });
+    p.text("ملخص في صفحة واحدة", A4W - M, 70, { size: 12.5, color: "#d9ece4" });
+
+    let y = 140;
+    p.text("ملخص عن الطفل", A4W - M, y, { size: 11, color: SOFT });
+    y += 24;
+    p.text(data.childName || "بدون اسم", A4W - M, y, { size: 21, weight: 700, color: BRAND_DARK });
+    y += 22;
+    p.text("اتجهّز بتاريخ " + (data.preparedOn || ""), A4W - M, y, { size: 9.5, color: SOFT });
+    y += 20;
+
+    // بيانات الطفل
+    p.rule(M, y, A4W - M, y, LINE, 0.6);
+    y += 20;
+    p.text("بيانات الطفل", A4W - M, y, { size: 11.5, weight: 700, color: BRAND_DARK });
+    y += 18;
+    for (const r of data.rows) {
+      p.text(r[0], A4W - M, y + 9, { size: 9.5, color: SOFT });
+      p.text(r[1], A4W - M - 140, y + 9, { size: 10, weight: 600 });
+      y += 20;
+    }
+
+    // اللي في الأوراق
+    y += 8;
+    p.rule(M, y, A4W - M, y, LINE, 0.6);
+    y += 20;
+    p.text("اللي في الأوراق (بكلام الأسرة، ومنسوب لكل ورقة)", A4W - M, y, { size: 11.5, weight: 700, color: BRAND_DARK });
+    y += 20;
+
+    const bottomLimit = A4H - 210;
+    const notes = data.notes || [];
+    let drawn = 0;
+    for (const n of notes) {
+      const head =
+        "«" + n.label + "»" + (n.source ? " — " + n.source : "") + (n.date ? " — " + n.date : "") + ":";
+      const headLines = p.wrap(head, W, 9.5, 700);
+      const bodyLines = p.wrap(n.note, W, 10, 400);
+      const need = headLines.length * 13 + bodyLines.length * 15 + 8;
+      if (y + need > bottomLimit) break;
+      for (const hl of headLines) {
+        p.text(hl, A4W - M, y, { size: 9.5, weight: 700, color: BRAND_DARK });
+        y += 13;
+      }
+      for (const bl of bodyLines) {
+        p.text(bl, A4W - M, y, { size: 10 });
+        y += 15;
+      }
+      y += 8;
+      drawn++;
+    }
+    if (!notes.length) {
+      y = p.para("لسه مفيش ورق مكتوب فيه إيه اللي بيقوله.", A4W - M, y, W, { size: 10, color: SOFT });
+      y += 8;
+    }
+    const rest = notes.length - drawn;
+    if (rest > 0) {
+      y = p.para(
+        "وفيه " + rest + " ورق تانية مرفقة في الملف، وتفاصيلها في الصفحات اللي بعد كده.",
+        A4W - M,
+        y,
+        W,
+        { size: 9.5, color: SOFT }
+      );
+      y += 4;
+    }
+
+    // الدعم المطلوب
+    y = Math.min(y + 6, A4H - 196);
+    p.rule(M, y, A4W - M, y, LINE, 0.6);
+    y += 20;
+    p.text("الدعم اللي الأسرة بتطلبه", A4W - M, y, { size: 11.5, weight: 700, color: BRAND_DARK });
+    y += 18;
+    const support = data.support || [];
+    if (support.length) {
+      for (const s of support) {
+        if (y > A4H - 132) break;
+        p.text("•", A4W - M, y, { size: 10, color: BRAND });
+        const line = s.label + "  (" + s.ref + ")";
+        y = p.para(line, A4W - M - 14, y, W - 14, { size: 10, lineHeight: 14 });
+        y += 3;
+      }
+    } else {
+      y = p.para("لسه مختارش الدعم المطلوب.", A4W - M, y, W, { size: 10, color: SOFT });
+    }
+
+    p.rule(M, A4H - 118, A4W - M, A4H - 118, LINE, 0.5);
+    p.para(
+      "الملخص ده بيعيد صياغة اللي في أوراق الأسرة بالكلام السهل. مش تشخيص ولا تقييم طبي، ومش بيحدد نوع الإعاقة ولا درجتها، ومش بديل عن التقرير الأصلي. الأوراق الأصلية مرفقة في الملف ده.",
+      A4W - M,
+      A4H - 104,
+      W,
+      { size: 8.5, color: SOFT, lineHeight: 12 }
+    );
+    p.text("اتعمل بتطبيق «حقّ ابني» على جهاز الأسرة. البيانات مش مرفوعة على أي سيرفر.", A4W - M, A4H - 76, {
+      size: 8.5,
+      color: SOFT,
+    });
+  }
+
+  /* ---------------------- الصفحة الفاصلة ---------------------- */
   function drawDivider(p, doc, index, totalDocs) {
     const M = 48;
     const W = A4W - M * 2;
@@ -268,6 +413,10 @@ const PB = (function () {
     p.text("تاريخ الورقة", A4W - M, y, { size: 9.5, color: SOFT });
     y += 17;
     p.text(doc.dateText || "مش مكتوب", A4W - M, y, { size: 12, weight: 600 });
+    if (doc.kind === "pdf" && doc.pageCount > 1) {
+      p.text("عدد صفحات الورقة", A4W - M - 220, y - 17, { size: 9.5, color: SOFT });
+      p.text(String(doc.pageCount) + " صفحات", A4W - M - 220, y, { size: 12, weight: 600 });
+    }
     y += 30;
 
     if (doc.note) {
@@ -278,7 +427,15 @@ const PB = (function () {
       y = p.para(doc.note, A4W - M, y, W, { size: 11.5, lineHeight: 19, maxLines: 16 });
     }
 
-    p.para("الصفحة اللي بعدها صورة الورقة الأصلية زي ما هي.", A4W - M, A4H - 96, W, { size: 9, color: SOFT });
+    p.para(
+      doc.kind === "pdf"
+        ? "الصفحات اللي بعدها هي الورقة الأصلية زي ما هي، من غير أي تعديل ولا قص."
+        : "الصفحة اللي بعدها صورة الورقة الأصلية زي ما هي.",
+      A4W - M,
+      A4H - 96,
+      W,
+      { size: 9, color: SOFT }
+    );
   }
 
   function drawImagePage(p, img, doc, index) {
@@ -306,41 +463,198 @@ const PB = (function () {
     });
   }
 
-  /* docs: [{typeLabel, source, dateText, note, blob}] — بس الصور */
-  async function buildChildFile(data, docs, onProgress) {
-    const pages = [];
-    const total = 1 + docs.length * 2;
-    const cover = newPage();
-    drawCover(cover, {
-      childName: data.childName,
-      rows: data.rows,
-      contents: docs.map((d, i) => ({
-        title: d.typeLabel,
-        source: d.source,
-        date: d.dateText,
-        page: 2 + i * 2,
-      })),
-    });
-    footer(cover, 1, total);
-    pages.push(cover.canvas);
-
-    for (let i = 0; i < docs.length; i++) {
-      if (onProgress) onProgress(i, docs.length);
-      const d = docs[i];
-      const div = newPage();
-      drawDivider(div, d, i, docs.length);
-      footer(div, 2 + i * 2, total);
-      pages.push(div.canvas);
-
-      const img = await loadImage(d.blob);
-      const pg = newPage();
-      drawImagePage(pg, img, d, i);
-      footer(pg, 3 + i * 2, total);
-      pages.push(pg.canvas);
+  /* ---------------------- دمج أوراق PDF ---------------------- */
+  async function loadPdf(blob) {
+    if (typeof PDFLib === "undefined" || !PDFLib.PDFDocument) {
+      const e = new Error("pdf-lib مش محمّل");
+      e.code = "nolib";
+      throw e;
     }
-    if (onProgress) onProgress(docs.length, docs.length);
-    return { blob: toPdfBlob(pages, 0.85), pages: pages.length };
+    const bytes = await blob.arrayBuffer();
+    const doc = await PDFLib.PDFDocument.load(bytes, { updateMetadata: false });
+    return { doc: doc, pageCount: doc.getPageCount() };
   }
 
-  return { newPage, toPdfBlob, buildChildFile, loadImage, A4W, A4H, BRAND, BRAND_DARK, SOFT, LINE, INK };
+  function pageRangeText(from, count) {
+    if (count <= 1) return "صفحة " + from;
+    return "صفحات " + from + "–" + (from + count - 1);
+  }
+
+  /* docs: [{kind:'image'|'pdf', typeLabel, source, dateText, note, blob}]
+     data: {childName, rows, summary:{rows, notes, support, preparedOn}}
+     بيرجع {blob, pages, mergedPdf, unmerged:[{label, reason}]} */
+  async function buildBundle(data, docs, onProgress) {
+    // 1) نقرا أوراق الـ PDF الأول، عشان نعرف عدد صفحات كل واحدة ونشيل اللي مش مقروء
+    const src = [];
+    const unmerged = [];
+    for (let i = 0; i < docs.length; i++) {
+      const d = docs[i];
+      src[i] = null;
+      if (d.kind !== "pdf") continue;
+      try {
+        src[i] = await loadPdf(d.blob);
+      } catch (err) {
+        const msg = String((err && err.message) || err);
+        unmerged.push({
+          label: d.typeLabel,
+          reason: /encrypt/i.test(msg) ? "encrypted" : "unreadable",
+        });
+      }
+    }
+
+    const included = [];
+    for (let i = 0; i < docs.length; i++) {
+      const d = docs[i];
+      if (d.kind === "pdf" && !src[i]) continue;
+      included.push({ doc: d, index: i, pages: d.kind === "pdf" ? src[i].pageCount : 1 });
+    }
+
+    // 2) محتويات الغلاف — أرقام الصفحات بتتحسب قبل الرسم
+    const M = 48;
+    const headBottom = coverHeadBottom(data.rows);
+    const contentsTop = headBottom + 26 + 20;
+    const contentsBottom = A4H - 108;
+    const entries = included.map((it, i) => ({
+      num: i + 1,
+      title: it.doc.typeLabel,
+      sub: [it.doc.source, it.doc.dateText].filter(Boolean).join(" — "),
+      pages: it.pages,
+      pageText: "",
+    }));
+    const groups = paginateContents(entries, contentsTop, contentsBottom, 116 + 20, A4H - 108);
+    const coverPages = groups.length;
+    const summaryPages = 1;
+    let cursor = coverPages + summaryPages + 1;
+    for (const e of entries) {
+      // الصفحة اللي بعد الفاصلة = أول صفحة من الورقة نفسها
+      e.pageText = pageRangeText(cursor + 1, e.pages);
+      cursor += 1 + e.pages;
+    }
+    const totalPages = cursor - 1;
+
+    // 3) نرسم صفحات التطبيق بالترتيب
+    const canvases = [];
+    const slots = [];
+    let pageNo = 0;
+
+    for (let g = 0; g < groups.length; g++) {
+      const p = newPage();
+      if (g === 0) drawCoverHead(p, data);
+      drawContentsGroup(p, groups[g], contentsTop, g > 0);
+      if (g === 0) {
+        p.para(
+          "الملف ده اتجهّز على جهاز الأسرة. مفيش أي بيانات اترفعت على أي سيرفر، والأوراق الأصلية معاكم.",
+          A4W - M,
+          A4H - 88,
+          A4W - M * 2,
+          { size: 9, color: SOFT, lineHeight: 13 }
+        );
+      }
+      pageNo++;
+      footer(p, pageNo, totalPages);
+      canvases.push(p.canvas);
+      slots.push({ kind: "canvas" });
+    }
+
+    // صفحة الملخص
+    const sp = newPage();
+    drawSummary(sp, data.summary);
+    pageNo++;
+    footer(sp, pageNo, totalPages);
+    canvases.push(sp.canvas);
+    slots.push({ kind: "canvas" });
+
+    // الأوراق
+    for (let i = 0; i < included.length; i++) {
+      if (onProgress) onProgress(i, included.length);
+      const it = included[i];
+      const div = newPage();
+      drawDivider(
+        div,
+        {
+          childName: data.childName,
+          typeLabel: it.doc.typeLabel,
+          source: it.doc.source,
+          dateText: it.doc.dateText,
+          note: it.doc.note,
+          kind: it.doc.kind,
+          pageCount: it.pages,
+        },
+        i,
+        included.length
+      );
+      pageNo++;
+      footer(div, pageNo, totalPages);
+      canvases.push(div.canvas);
+      slots.push({ kind: "canvas" });
+
+      if (it.doc.kind === "image") {
+        const img = await loadImage(it.doc.blob);
+        const pg = newPage();
+        drawImagePage(pg, img, it.doc, i);
+        pageNo++;
+        footer(pg, pageNo, totalPages);
+        canvases.push(pg.canvas);
+        slots.push({ kind: "canvas" });
+      } else {
+        for (let k = 0; k < it.pages; k++) {
+          pageNo++;
+          slots.push({ kind: "pdf", srcIndex: it.index, page: k });
+        }
+      }
+    }
+    if (onProgress) onProgress(included.length, included.length);
+
+    // 4) نجمع: صفحات الـ canvas في PDF صغير، وبعدين ندمج أوراق الأسرة زي ما هي
+    const canvasPdf = toPdfBlob(canvases, 0.85);
+    const hasPdfDocs = slots.some((s) => s.kind === "pdf");
+    if (!hasPdfDocs) {
+      return { blob: canvasPdf, pages: totalPages, mergedPdf: 0, unmerged: unmerged };
+    }
+
+    const { PDFDocument } = PDFLib;
+    const out = await PDFDocument.create();
+    const canvasDoc = await PDFDocument.load(await canvasPdf.arrayBuffer());
+    let ci = 0;
+    for (const s of slots) {
+      if (s.kind === "canvas") {
+        const [pg] = await out.copyPages(canvasDoc, [ci++]);
+        out.addPage(pg);
+      } else {
+        const [pg] = await out.copyPages(src[s.srcIndex].doc, [s.page]);
+        out.addPage(pg);
+      }
+    }
+    try {
+      out.setTitle("ملف الطفل — " + (data.childName || ""));
+      out.setAuthor("حقّ ابني");
+      out.setSubject("ملف أوراق الطفل للتقديم على المدرسة");
+      out.setCreator("حقّ ابني (على جهاز الأسرة)");
+      out.setProducer("حقّ ابني");
+    } catch (e) {
+      /* الميتاداتا مش أساسية */
+    }
+    const bytes = await out.save();
+    const mergedPdf = included.filter((it) => it.doc.kind === "pdf").length;
+    return {
+      blob: new Blob([bytes], { type: "application/pdf" }),
+      pages: totalPages,
+      mergedPdf: mergedPdf,
+      unmerged: unmerged,
+    };
+  }
+
+  return {
+    newPage,
+    toPdfBlob,
+    buildBundle,
+    loadImage,
+    A4W,
+    A4H,
+    BRAND,
+    BRAND_DARK,
+    SOFT,
+    LINE,
+    INK,
+  };
 })();

@@ -1,5 +1,5 @@
 /* خدمة العمل أوفلاين — بتخلي التطبيق يفتح من غير إنترنت. */
-const CACHE = "haqq-ebni-v1";
+const CACHE = "haqq-ebni-v2";
 const FILES = [
   "./",
   "index.html",
@@ -7,6 +7,7 @@ const FILES = [
   "app.js",
   "legal.js",
   "pdfbuild.js",
+  "vendor/pdf-lib.min.js",
   "manifest.webmanifest",
   "icon.svg",
 ];
